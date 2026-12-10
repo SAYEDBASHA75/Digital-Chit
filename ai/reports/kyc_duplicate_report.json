@@ -1,0 +1,29 @@
+{
+  "model": "PCA + Cosine Similarity + pHash",
+  "task": "KYC Duplicate Document Detection",
+  "approach": "Unsupervised retrieval \u2014 no classification labels required",
+  "hog_dim": 8100,
+  "pca_components": 128,
+  "pca_explained_variance": 0.3423,
+  "gallery_size_fitted_on": 500,
+  "thresholds": {
+    "phash_duplicate_hamming_lte": 10,
+    "cosine_duplicate_gte": 0.92,
+    "cosine_review_gte": 0.8
+  },
+  "inference_process": [
+    "1. Extract HOG features from incoming document image.",
+    "2. Scale with saved StandardScaler.",
+    "3. Reduce to 128-D with saved PCA.",
+    "4. Compute cosine similarity against all gallery vectors.",
+    "5. If any similarity >= cosine_duplicate_gte -> flag as duplicate.",
+    "6. Additionally compute pHash Hamming distance; flag if <= phash_threshold.",
+    "7. Return top-5 similar documents with scores for admin review."
+  ],
+  "limitations": [
+    "Operates on visual similarity only \u2014 cannot compare document numbers.",
+    "Gallery must be populated with real HOG vectors from stored documents.",
+    "pHash is sensitive to heavy JPEG compression artefacts.",
+    "Recommend OCR consistency check as a complementary signal."
+  ]
+}

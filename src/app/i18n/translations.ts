@@ -45,6 +45,7 @@ export type TranslationKeys = {
   "nav.payments": string;
   "nav.adminMembers": string;
   "nav.joinGroup": string;
+  "nav.aiDashboard": string;
   "nav.profile": string;
   "nav.logout": string;
   // Auth
@@ -203,7 +204,7 @@ export const translations: Translations = {
   en: {
     "nav.dashboard": "Dashboard", "nav.myChits": "My Chits", "nav.chits": "Chits",
     "nav.kyc": "KYC Upload", "nav.paymentStatus": "Payment Status", "nav.createGroup": "Create Group",
-    "nav.payments": "Payments", "nav.adminMembers": "Members", "nav.joinGroup": "Join Group", "nav.profile": "Profile", "nav.logout": "Logout",
+    "nav.payments": "Payments", "nav.adminMembers": "Members", "nav.joinGroup": "Join Group", "nav.aiDashboard": "AI Monitor", "nav.profile": "Profile", "nav.logout": "Logout",
     "auth.login": "Login", "auth.signup": "Sign Up", "auth.email": "Email", "auth.phone": "Phone",
     "auth.password": "Password", "auth.forgotPassword": "Forgot Password?", "auth.newPassword": "New Password",
     "auth.confirmPassword": "Confirm Password", "auth.createAccount": "Create Account",

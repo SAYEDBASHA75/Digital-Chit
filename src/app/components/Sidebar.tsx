@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Wallet, Users2, FileCheck,
   PlusCircle, CreditCard, UserCircle,
   LogOut, IndianRupee, X, Shield, Users, ChevronRight,
-  MoreHorizontal, UserPlus,
+  MoreHorizontal, UserPlus, Sparkles,
 } from "lucide-react";
 import { LanguageSelector } from "./LanguageSelector";
 import { useLanguage } from "../contexts/LanguageContext";
@@ -18,6 +18,7 @@ export type PageKey =
   | "join-group"
   | "payments"
   | "admin-members"
+  | "ai-dashboard"
   | "profile";
 
 const ALL_NAV: { key: PageKey; labelKey: string; icon: React.ElementType; adminOnly?: boolean; memberOnly?: boolean }[] = [
@@ -29,6 +30,7 @@ const ALL_NAV: { key: PageKey; labelKey: string; icon: React.ElementType; adminO
   { key: "create-group",  labelKey: "nav.createGroup",    icon: PlusCircle, adminOnly: true },
   { key: "payments",      labelKey: "nav.payments",       icon: CreditCard },
   { key: "admin-members", labelKey: "nav.adminMembers",   icon: Shield, adminOnly: true },
+  { key: "ai-dashboard",  labelKey: "nav.aiDashboard",    icon: Sparkles, adminOnly: true },
   { key: "profile",       labelKey: "nav.profile",        icon: UserCircle },
 ];
 

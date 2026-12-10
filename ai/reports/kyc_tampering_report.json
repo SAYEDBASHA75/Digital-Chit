@@ -1,0 +1,24 @@
+{
+  "model": "IsolationForest (ELA features)",
+  "task": "KYC Document Tampering Detection",
+  "approach": "Unsupervised anomaly detection trained on genuine-only ELA features",
+  "dataset": "SYNTHETIC \u2014 ELA feature distributions",
+  "n_genuine_train": 1200,
+  "n_tampered_eval": 300,
+  "contamination": 0.05,
+  "confusion_matrix": {
+    "TP": 300,
+    "FP": 60,
+    "FN": 0,
+    "TN": 1140
+  },
+  "classification_report": "              precision    recall  f1-score   support\n\n     genuine       1.00      0.95      0.97      1200\n    tampered       0.83      1.00      0.91       300\n\n    accuracy                           0.96      1500\n   macro avg       0.92      0.97      0.94      1500\nweighted avg       0.97      0.96      0.96      1500\n",
+  "limitations": [
+    "IMPORTANT: This model provides a suspicion score, NOT a forensic verdict.",
+    "Trained on synthetic ELA distributions \u2014 not real forged documents.",
+    "ELA results are affected by JPEG compression level and image resizing.",
+    "Must not be used as sole evidence to reject a KYC application.",
+    "Human administrator review is mandatory for all flagged documents.",
+    "Model does not authenticate government document holograms or security features."
+  ]
+}

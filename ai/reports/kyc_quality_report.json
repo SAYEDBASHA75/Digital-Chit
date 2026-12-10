@@ -1,0 +1,63 @@
+{
+  "model": "RandomForestClassifier",
+  "task": "KYC Document Quality Classification",
+  "dataset": "SYNTHETIC \u2014 kyc_quality_features.csv",
+  "n_train": 2241,
+  "n_val": 479,
+  "n_test": 480,
+  "best_params": {
+    "max_depth": null,
+    "min_samples_split": 2,
+    "n_estimators": 100
+  },
+  "cv_f1_macro": 1.0,
+  "test_accuracy": 1.0,
+  "test_precision": 1.0,
+  "test_recall": 1.0,
+  "test_f1_macro": 1.0,
+  "confusion_matrix": [
+    [
+      120,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      120,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      120,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      120
+    ]
+  ],
+  "classification_report": "              precision    recall  f1-score   support\n\n       clear       1.00      1.00      1.00       120\n      blurry       1.00      1.00      1.00       120\n        dark       1.00      1.00      1.00       120\n     cropped       1.00      1.00      1.00       120\n\n    accuracy                           1.00       480\n   macro avg       1.00      1.00      1.00       480\nweighted avg       1.00      1.00      1.00       480\n",
+  "feature_importances": {
+    "laplacian_var": 0.16868,
+    "mean_brightness": 0.10546,
+    "brightness_std": 0.02225,
+    "edge_density": 0.10014,
+    "aspect_ratio": 0.1022,
+    "noise_level": 0.003,
+    "contrast_ratio": 0.07704,
+    "dark_pixel_ratio": 0.18912,
+    "bright_pixel_ratio": 0.0104,
+    "border_crop_score": 0.22172
+  },
+  "limitations": [
+    "Trained on synthetic feature distributions, not real scanned documents.",
+    "Real-world performance may differ \u2014 especially for unusual document types.",
+    "Requires re-training or fine-tuning on a real labelled document set.",
+    "ELA tampering model and OCR consistency are separate modules."
+  ]
+}

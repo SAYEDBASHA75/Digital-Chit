@@ -1,0 +1,63 @@
+{
+  "models": {
+    "primary": "RandomForestClassifier (supervised, 3-class)",
+    "secondary": "IsolationForest (unsupervised, anomaly score)"
+  },
+  "task": "Chit Fund Bid and Contribution Fraud Detection",
+  "dataset": "SYNTHETIC \u2014 fraud_features.csv",
+  "n_train": 1891,
+  "n_val": 404,
+  "n_test": 405,
+  "best_rf_params": {
+    "max_depth": null,
+    "max_features": "sqrt",
+    "min_samples_split": 2,
+    "n_estimators": 200
+  },
+  "cv_f1_macro": 1.0,
+  "test_accuracy": 1.0,
+  "test_precision": 1.0,
+  "test_recall": 1.0,
+  "test_f1_macro": 1.0,
+  "confusion_matrix": [
+    [
+      300,
+      0,
+      0
+    ],
+    [
+      0,
+      75,
+      0
+    ],
+    [
+      0,
+      0,
+      30
+    ]
+  ],
+  "classification_report": "                      precision    recall  f1-score   support\n\n              normal       1.00      1.00      1.00       300\n          suspicious       1.00      1.00      1.00        75\nhigh_priority_review       1.00      1.00      1.00        30\n\n            accuracy                           1.00       405\n           macro avg       1.00      1.00      1.00       405\n        weighted avg       1.00      1.00      1.00       405\n",
+  "feature_importances": {
+    "monthly_contribution": 3e-05,
+    "bid_amount": 0.00253,
+    "bid_deviation_pct": 0.0346,
+    "bids_this_month": 0.13304,
+    "total_bids_lifetime": 0.00726,
+    "months_since_last_win": 0.10596,
+    "contribution_gap_months": 0.17958,
+    "late_payment_ratio": 0.06924,
+    "avg_days_late": 0.01846,
+    "bid_timing_hour": 0.03367,
+    "unique_bid_partners": 0.20042,
+    "same_hour_bids_in_group": 0.1798,
+    "account_age_months": 0.03542,
+    "kyc_verified": 0.0
+  },
+  "ethical_note": "Model predictions are advisory only. Members must NOT be automatically suspended, penalised, or publicly accused based on model output alone. All 'suspicious' or 'high_priority_review' flags require human review.",
+  "limitations": [
+    "Trained on synthetic data \u2014 real fraud patterns may differ.",
+    "Coordinated bidding detection relies on same-hour bid counts, which is a proxy.",
+    "Class imbalance handled with SMOTE \u2014 may over-represent minority patterns.",
+    "Requires periodic re-training as group size and composition change."
+  ]
+}

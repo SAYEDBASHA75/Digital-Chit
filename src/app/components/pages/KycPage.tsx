@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { projectId } from "/utils/supabase/info";
 import type { UserRole } from "../LoginPage";
+import { KycAIPanel } from "../KycAIPanel";
 
 const API = (path: string) => `https://${projectId}.supabase.co/functions/v1/make-server-ca64c5bf${path}`;
 
@@ -389,13 +390,23 @@ function MemberKycForm({ accessToken, user, userRole }: { accessToken: string; u
           <p className="text-xs text-muted-foreground">Upload clear photos. Images are compressed automatically.</p>
           <div className="space-y-3">
             {DOC_FIELDS.map(f => (
-              <DocUploadRow
-                key={f.id}
-                field={f}
-                doc={docs[f.id]}
-                locked={locked}
-                onUpload={handleDocUpload}
-              />
+              <div key={f.id}>
+                <DocUploadRow
+                  field={f}
+                  doc={docs[f.id]}
+                  locked={locked}
+                  onUpload={handleDocUpload}
+                />
+                {/* AI Document Check — triggered after upload */}
+                {docs[f.id]?.data && (
+                  <KycAIPanel
+                    accessToken={accessToken}
+                    imageBase64={docs[f.id].data!}
+                    docType={f.id}
+                    targetUserId={user?.id}
+                  />
+                )}
+              </div>
             ))}
           </div>
         </CardContent>

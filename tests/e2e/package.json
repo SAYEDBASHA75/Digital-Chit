@@ -1,0 +1,15 @@
+{
+  "name": "digitalchit-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "generate": "node generateE2ETests.js",
+    "test": "npx playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.45.0",
+    "dotenv": "^16",
+    "fs-extra": "^11",
+    "semver": "^7"
+  }
+}

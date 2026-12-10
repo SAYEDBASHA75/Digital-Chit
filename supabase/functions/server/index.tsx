@@ -381,13 +381,67 @@ async function verifyAdmin(c: any, next: any) {
 app.get("/make-server-ca64c5bf/groups", verifyAuth, async (c) => {
   try {
     const userId = c.get("userId");
-    // Get all group IDs for this user from KV store
-    const groupIdEntries = await kv.getByPrefix(`user:${userId}:group:`);
     const groups: any[] = [];
-    for (const groupId of groupIdEntries) {
-      const group = await kv.get(`group:${groupId}`);
-      if (group) groups.push(group);
+    const seenIds = new Set<string>();
+
+    // ── Primary: KV store (always works, has all existing data) ──
+    const kvGroupIds = await kv.getByPrefix(`user:${userId}:group:`);
+    for (const groupId of kvGroupIds) {
+      const id = typeof groupId === "string" ? groupId : String(groupId);
+      if (!seenIds.has(id)) {
+        const kvGroup = await kv.get(`group:${id}`);
+        if (kvGroup && kvGroup.id) {
+          seenIds.add(id);
+          // Ensure inviteCode is set
+          if (!kvGroup.inviteCode) {
+            kvGroup.inviteCode = id.replace(/-/g, "").substring(0, 8).toUpperCase();
+          }
+          groups.push(kvGroup);
+        }
+      }
     }
+
+    // ── Secondary: Supabase groups table (picks up newly created groups) ──
+    try {
+      const { data: memberships } = await supabase
+        .from("group_members")
+        .select("group_id")
+        .eq("user_id", userId);
+
+      if (memberships && memberships.length > 0) {
+        const groupIds = memberships.map((m: any) => m.group_id);
+        const { data: dbGroups } = await supabase
+          .from("groups")
+          .select("*")
+          .in("id", groupIds);
+
+        if (dbGroups) {
+          for (const g of dbGroups) {
+            if (!seenIds.has(g.id)) {
+              seenIds.add(g.id);
+              groups.push({
+                id: g.id,
+                name: g.name,
+                totalAmount: g.total_amount,
+                monthlyContribution: g.monthly_contribution,
+                duration: g.duration,
+                currentMonth: g.current_month,
+                totalMembers: g.total_members,
+                status: g.status,
+                nextBidDate: g.next_bid_date,
+                organizerUpiId: g.organizer_upi_id,
+                organizerName: g.organizer_name,
+                inviteCode: g.invite_code || g.id.replace(/-/g, "").substring(0, 8).toUpperCase(),
+                createdBy: g.created_by,
+              });
+            }
+          }
+        }
+      }
+    } catch (dbErr) {
+      console.log("Supabase groups fetch (non-fatal):", dbErr);
+    }
+
     return c.json({ groups });
   } catch (error) {
     console.log("Get groups error:", error);
@@ -448,6 +502,27 @@ app.post("/make-server-ca64c5bf/groups", verifyAuth, async (c) => {
     await kv.set(`group:${groupId}`, group);
     await kv.set(`user:${userId}:group:${groupId}`, groupId);
 
+    // ── Write to Supabase `groups` table ──
+    const inviteCode = groupId.replace(/-/g, "").substring(0, 8).toUpperCase();
+    await supabase.from("groups").upsert({
+      id: groupId,
+      name: group.name,
+      total_members: group.totalMembers,
+      monthly_contribution: group.monthlyContribution,
+      duration: group.duration,
+      total_amount: group.totalAmount,
+      start_date: group.startDate,
+      next_bid_date: group.nextBidDate,
+      organizer_upi_id: group.organizerUpiId,
+      organizer_name: group.organizerName,
+      created_by: userId,
+      current_month: 1,
+      status: "active",
+      invite_code: inviteCode,
+    }).select();
+    group.inviteCode = inviteCode;
+    await kv.set(`group:${groupId}`, group);
+
     // Auto-add creator as admin member
     const creatorCreds = await kv.get(`user:${userId}:credentials`);
     const creatorMember = {
@@ -464,6 +539,20 @@ app.post("/make-server-ca64c5bf/groups", verifyAuth, async (c) => {
       hasWonBid: false,
     };
     await kv.set(`group:${groupId}:member:${userId}`, creatorMember);
+
+    // ── Write creator to Supabase `group_members` table ──
+    await supabase.from("group_members").upsert({
+      group_id: groupId,
+      user_id: userId,
+      name: creatorMember.name,
+      email: creatorMember.email,
+      phone: creatorMember.phone,
+      role: "admin",
+      contributions_paid: 0,
+      has_won_bid: false,
+      joined_date: creatorMember.joinedDate,
+      added_by: userId,
+    }).select();
 
     return c.json({ group });
   } catch (error) {
@@ -484,7 +573,22 @@ app.post("/make-server-ca64c5bf/groups/join", verifyAuth, async (c) => {
     const groups = allGroupData.filter(
       (g: any) => g && typeof g === "object" && g.id && g.name && !g.userId && !g.groupId && !g.requestedAt
     );
-    const group = groups.find((g: any) => g.id.replace(/-/g, "").toLowerCase().startsWith(raw));
+    let group = groups.find((g: any) => g.id.replace(/-/g, "").toLowerCase().startsWith(raw));
+
+    // Also try matching by invite_code field in Supabase groups table
+    if (!group) {
+      const { data: dbGroup } = await supabase.from("groups")
+        .select("*").ilike("invite_code", inviteCode.trim()).single();
+      if (dbGroup) {
+        group = {
+          id: dbGroup.id, name: dbGroup.name,
+          totalAmount: dbGroup.total_amount, monthlyContribution: dbGroup.monthly_contribution,
+          duration: dbGroup.duration, currentMonth: dbGroup.current_month,
+          totalMembers: dbGroup.total_members, status: dbGroup.status,
+          inviteCode: dbGroup.invite_code,
+        };
+      }
+    }
     if (!group) return c.json({ error: "No group found with that invite code" }, 404);
 
     const alreadyMember = await kv.get(`group:${group.id}:member:${userId}`);
@@ -502,6 +606,21 @@ app.post("/make-server-ca64c5bf/groups/join", verifyAuth, async (c) => {
     };
     await kv.set(`group:${group.id}:joinRequest:${userId}`, request);
     await kv.set(`user:${userId}:joinRequest:${group.id}`, group.id);
+
+    try {
+// ── Write to Supabase `join_requests` table ──
+    await supabase.from("join_requests").upsert({
+      group_id: group.id,
+      user_id: userId,
+      group_name: group.name,
+      user_name: creds.name || "",
+      user_email: creds.email || "",
+      user_phone: creds.phone || "",
+      status: "pending",
+      requested_at: now,
+    }, { onConflict: "group_id,user_id" }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
+
     console.log(`User ${userId} requested to join group ${group.id}`);
     return c.json({ request, group });
   } catch (e) {
@@ -666,7 +785,42 @@ app.get("/make-server-ca64c5bf/users/search", verifyAuth, async (c) => {
 app.get("/make-server-ca64c5bf/groups/:groupId/members", verifyAuth, async (c) => {
   try {
     const groupId = c.req.param("groupId");
-    const members = await kv.getByPrefix(`group:${groupId}:member:`);
+    const members: any[] = [];
+    const seenIds = new Set<string>();
+
+    // Primary: KV store
+    const kvMembers = await kv.getByPrefix(`group:${groupId}:member:`);
+    for (const m of kvMembers) {
+      if (m && m.userId && !seenIds.has(m.userId)) {
+        seenIds.add(m.userId);
+        members.push(m);
+      }
+    }
+
+    // Secondary: Supabase (picks up members added via new routes)
+    try {
+      const { data: dbMembers } = await supabase
+        .from("group_members")
+        .select("*")
+        .eq("group_id", groupId);
+      if (dbMembers) {
+        for (const m of dbMembers) {
+          if (!seenIds.has(m.user_id)) {
+            seenIds.add(m.user_id);
+            members.push({
+              id: m.user_id, userId: m.user_id, groupId,
+              name: m.name, email: m.email, phone: m.phone,
+              role: m.role, joinedDate: m.joined_date,
+              contributionsPaid: m.contributions_paid,
+              hasWonBid: m.has_won_bid, wonMonth: m.won_month,
+            });
+          }
+        }
+      }
+    } catch (dbErr) {
+      console.log("Supabase members fetch (non-fatal):", dbErr);
+    }
+
     return c.json({ members });
   } catch (error) {
     console.log("Get members error:", error);
@@ -680,13 +834,11 @@ app.post("/make-server-ca64c5bf/groups/:groupId/members", verifyAuth, async (c) 
     const requesterId = c.get("userId");
     const { targetUserId, name, email, phone, role } = await c.req.json();
 
-    // Verify requester is admin of this group
     const requesterMember = await kv.get(`group:${groupId}:member:${requesterId}`);
     if (!requesterMember || requesterMember.role !== "admin") {
       return c.json({ error: "Only group admins can add members" }, 403);
     }
 
-    // Check if already a member
     const existing = await kv.get(`group:${groupId}:member:${targetUserId}`);
     if (existing) {
       return c.json({ error: "User is already a member of this group" }, 400);
@@ -707,8 +859,23 @@ app.post("/make-server-ca64c5bf/groups/:groupId/members", verifyAuth, async (c) 
     };
 
     await kv.set(`group:${groupId}:member:${targetUserId}`, member);
-    // Add group to the new member's group list so they see it on their dashboard
     await kv.set(`user:${targetUserId}:group:${groupId}`, groupId);
+
+    try {
+// ── Write to Supabase `group_members` table ──
+    await supabase.from("group_members").upsert({
+      group_id: groupId,
+      user_id: targetUserId,
+      name: member.name,
+      email: member.email,
+      phone: member.phone,
+      role: member.role,
+      contributions_paid: 0,
+      has_won_bid: false,
+      joined_date: member.joinedDate,
+      added_by: requesterId,
+    }, { onConflict: "group_id,user_id" }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
 
     return c.json({ member });
   } catch (error) {
@@ -756,6 +923,12 @@ app.delete("/make-server-ca64c5bf/groups/:groupId/members/:memberId", verifyAuth
     await kv.del(`group:${groupId}:member:${memberId}`);
     await kv.del(`user:${memberId}:group:${groupId}`);
 
+    // ── Remove from Supabase `group_members` table ──
+    await supabase.from("group_members")
+      .delete()
+      .eq("group_id", groupId)
+      .eq("user_id", memberId);
+
     return c.json({ success: true });
   } catch (error) {
     console.log("Remove member error:", error);
@@ -767,7 +940,43 @@ app.delete("/make-server-ca64c5bf/groups/:groupId/members/:memberId", verifyAuth
 app.get("/make-server-ca64c5bf/groups/:groupId/contributions", verifyAuth, async (c) => {
   try {
     const groupId = c.req.param("groupId");
-    const contributions = await kv.getByPrefix(`group:${groupId}:contribution:`);
+    const contributions: any[] = [];
+    const seenIds = new Set<string>();
+
+    // Primary: KV store
+    const kvContribs = await kv.getByPrefix(`group:${groupId}:contribution:`);
+    for (const c2 of kvContribs) {
+      if (c2 && c2.id && !seenIds.has(c2.id)) {
+        seenIds.add(c2.id);
+        contributions.push(c2);
+      }
+    }
+
+    // Secondary: Supabase
+    try {
+      const { data: dbContribs } = await supabase
+        .from("contributions")
+        .select("*")
+        .eq("group_id", groupId)
+        .order("month", { ascending: true });
+      if (dbContribs) {
+        for (const c2 of dbContribs) {
+          if (!seenIds.has(c2.id)) {
+            seenIds.add(c2.id);
+            contributions.push({
+              id: c2.id, groupId: c2.group_id, userId: c2.user_id,
+              memberName: c2.member_name, amount: c2.amount,
+              month: c2.month, dueDate: c2.due_date,
+              paidDate: c2.paid_date, status: c2.status,
+              paymentMethod: c2.payment_method, utrNumber: c2.utr_number,
+            });
+          }
+        }
+      }
+    } catch (dbErr) {
+      console.log("Supabase contributions fetch (non-fatal):", dbErr);
+    }
+
     return c.json({ contributions });
   } catch (error) {
     console.log("Get contributions error:", error);
@@ -799,10 +1008,32 @@ app.post("/make-server-ca64c5bf/groups/:groupId/contributions", verifyAuth, asyn
       await kv.set(`group:${groupId}:member:${userId}`, member);
     }
 
+    // ── Write to Supabase `contributions` table ──
+    const group: any = await kv.get(`group:${groupId}`);
+    await supabase.from("contributions").upsert({
+      id: contributionId,
+      group_id: groupId,
+      user_id: userId,
+      member_name: member?.name || contributionData.memberName || "",
+      amount: contributionData.amount || group?.monthlyContribution || 0,
+      month: contributionData.month || group?.currentMonth || 1,
+      paid_date: contribution.paidDate,
+      status: "paid",
+      payment_method: contributionData.paymentMethod || "upi",
+      utr_number: contributionData.utrNumber || null,
+      note: contributionData.note || null,
+    }, { onConflict: "group_id,user_id,month" }).select();
+
+    // Update group_members contributions_paid count in Supabase
+    await supabase.from("group_members")
+      .update({ contributions_paid: (member?.contributionsPaid || 1) })
+      .eq("group_id", groupId)
+      .eq("user_id", userId);
+
     return c.json({ contribution });
   } catch (error) {
-    console.log("Record contribution error:", error);
-    return c.json({ error: `Failed to record contribution: ${error}` }, 500);
+    console.log("Create contribution error:", error);
+    return c.json({ error: `Failed to create contribution: ${error}` }, 500);
   }
 });
 
@@ -810,7 +1041,42 @@ app.post("/make-server-ca64c5bf/groups/:groupId/contributions", verifyAuth, asyn
 app.get("/make-server-ca64c5bf/groups/:groupId/bids", verifyAuth, async (c) => {
   try {
     const groupId = c.req.param("groupId");
-    const bids = await kv.getByPrefix(`group:${groupId}:bid:`);
+    const bids: any[] = [];
+    const seenIds = new Set<string>();
+
+    // Primary: KV store
+    const kvBids = await kv.getByPrefix(`group:${groupId}:bid:`);
+    for (const b of kvBids) {
+      if (b && b.id && !seenIds.has(b.id)) {
+        seenIds.add(b.id);
+        bids.push(b);
+      }
+    }
+
+    // Secondary: Supabase
+    try {
+      const { data: dbBids } = await supabase
+        .from("bids")
+        .select("*")
+        .eq("group_id", groupId)
+        .order("bid_date", { ascending: false });
+      if (dbBids) {
+        for (const b of dbBids) {
+          if (!seenIds.has(b.id)) {
+            seenIds.add(b.id);
+            bids.push({
+              id: b.id, groupId: b.group_id, userId: b.user_id,
+              bidAmount: b.bid_amount, month: b.month,
+              bidDate: b.bid_date, status: b.status,
+              winnerName: b.winner_name,
+            });
+          }
+        }
+      }
+    } catch (dbErr) {
+      console.log("Supabase bids fetch (non-fatal):", dbErr);
+    }
+
     return c.json({ bids });
   } catch (error) {
     console.log("Get bids error:", error);
@@ -845,6 +1111,20 @@ app.post("/make-server-ca64c5bf/groups/:groupId/bids", verifyAuth, async (c) => 
     };
 
     await kv.set(`group:${groupId}:bid:${bidId}`, bid);
+
+    try {
+// ── Write to Supabase `bids` table ──
+    await supabase.from("bids").upsert({
+      id: bidId,
+      group_id: groupId,
+      user_id: userId,
+      bid_amount: bidAmount,
+      month: bid.month,
+      status: "pending",
+      bid_date: bid.bidDate,
+    }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
+
     return c.json({ bid });
   } catch (error) {
     console.log("Place bid error:", error);
@@ -903,6 +1183,41 @@ app.post("/make-server-ca64c5bf/groups/:groupId/bids/resolve", verifyAuth, async
       announcedAt: new Date().toISOString(), announcedBy: adminId,
     };
     await kv.set(`group:${groupId}:winner:${group.currentMonth}`, announcement);
+
+    try {
+// ── Write to Supabase `bids` and `winner_announcements` tables ──
+    // Update winning bid status
+    await supabase.from("bids")
+      .update({ status: "won", winner_name: winnerName })
+      .eq("id", lowestBid.id);
+
+    // Update all losing bids
+    for (const bid of pendingBids) {
+      if (bid.id !== lowestBid.id) {
+        await supabase.from("bids").update({ status: "lost" }).eq("id", bid.id);
+      }
+    }
+
+    // Update group_members for winner
+    await supabase.from("group_members")
+      .update({ has_won_bid: true, won_month: group.currentMonth })
+      .eq("group_id", groupId)
+      .eq("user_id", lowestBid.userId);
+
+    // Insert winner announcement
+    await supabase.from("winner_announcements").upsert({
+      group_id: groupId,
+      group_name: group.name,
+      month: group.currentMonth,
+      winner_user_id: lowestBid.userId,
+      winner_name: winnerName,
+      bid_amount: lowestBid.bidAmount,
+      dividend,
+      total_pool: group.totalAmount,
+      announced_at: announcement.announcedAt,
+      announced_by: adminId,
+    }, { onConflict: "group_id,month" }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
 
     return c.json({ winner: lowestBid, dividend, announcement, winnerName });
   } catch (error) {
@@ -1006,6 +1321,36 @@ app.post("/make-server-ca64c5bf/groups/:groupId/utr", verifyAuth, async (c) => {
     };
     await kv.set(`group:${groupId}:utr:${userId}:${targetMonth}`, utr);
     console.log(`UTR ${utrNumber} submitted by ${userId} for group ${groupId} month ${targetMonth}`);
+
+    try {
+// ── Write to Supabase `utr_submissions` table ──
+    await supabase.from("utr_submissions").upsert({
+      group_id: groupId,
+      user_id: userId,
+      member_name: utr.memberName,
+      member_email: utr.memberEmail,
+      utr_number: utr.utrNumber,
+      month: targetMonth,
+      amount: utr.amount,
+      status: "pending",
+      submitted_at: utr.submittedAt,
+    }, { onConflict: "group_id,user_id,month" }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
+
+    // Also update contributions table to record payment
+    const group2: any = await kv.get(`group:${groupId}`);
+    await supabase.from("contributions").upsert({
+      group_id: groupId,
+      user_id: userId,
+      member_name: utr.memberName,
+      amount: utr.amount,
+      month: targetMonth,
+      status: "paid",
+      payment_method: "upi",
+      utr_number: utr.utrNumber,
+      paid_date: utr.submittedAt,
+    }, { onConflict: "group_id,user_id,month" }).select();
+
     return c.json({ utr });
   } catch (e) {
     console.log("UTR submit error:", e);
@@ -1194,6 +1539,44 @@ app.post("/make-server-ca64c5bf/transactions", verifyAuth, async (c) => {
     if (body.groupId) {
       await kv.set(`group:${body.groupId}:transaction:${txnId}`, txnId);
     }
+
+    try {
+// ── Write to Supabase `transactions` table ──
+    await supabase.from("transactions").upsert({
+      id: txnId,
+      user_id: userId,
+      group_id: body.groupId || null,
+      group_name: body.groupName || "",
+      amount: body.amount,
+      recipient_upi_id: body.recipientUpiId || null,
+      recipient_name: body.recipientName || "",
+      app_used: body.appUsed || null,
+      utr_number: body.utrNumber || null,
+      status: body.status || "pending",
+      type: body.type || "contribution",
+      month: body.month || null,
+      note: body.note || null,
+    }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
+
+    // ── Also write to Supabase `payments` table ──
+    const shortRef = "CHF" + txnId.replace(/-/g, "").substring(0, 8).toUpperCase();
+    await supabase.from("payments").upsert({
+      id: txnId,
+      short_ref: shortRef,
+      user_id: userId,
+      group_id: body.groupId || null,
+      group_name: body.groupName || "",
+      amount: body.amount,
+      recipient_upi_id: body.recipientUpiId || null,
+      recipient_name: body.recipientName || "",
+      month: body.month || null,
+      note: body.note || null,
+      status: body.status || "pending",
+      utr_number: body.utrNumber || null,
+      app_used: body.appUsed || null,
+    }).select();
+
     return c.json({ transaction });
   } catch (error) {
     console.log("Save transaction error:", error);
@@ -1205,14 +1588,49 @@ app.post("/make-server-ca64c5bf/transactions", verifyAuth, async (c) => {
 app.get("/make-server-ca64c5bf/transactions", verifyAuth, async (c) => {
   try {
     const userId = c.get("userId");
-    const txnIds = await kv.getByPrefix(`user:${userId}:transaction:`);
     const transactions: any[] = [];
+    const seenIds = new Set<string>();
+
+    // Primary: KV store
+    const txnIds = await kv.getByPrefix(`user:${userId}:transaction:`);
     for (const txnId of txnIds) {
-      const txn = await kv.get(`transaction:${txnId}`);
-      if (txn) transactions.push(txn);
+      const id = typeof txnId === "string" ? txnId : String(txnId);
+      const txn = await kv.get(`transaction:${id}`);
+      if (txn && txn.id && !seenIds.has(txn.id)) {
+        seenIds.add(txn.id);
+        transactions.push(txn);
+      }
     }
+
+    // Secondary: Supabase
+    try {
+      const { data: dbTxns } = await supabase
+        .from("transactions")
+        .select("*")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (dbTxns) {
+        for (const t of dbTxns) {
+          if (!seenIds.has(t.id)) {
+            seenIds.add(t.id);
+            transactions.push({
+              id: t.id, userId: t.user_id,
+              groupId: t.group_id, groupName: t.group_name,
+              amount: t.amount, recipientUpiId: t.recipient_upi_id,
+              recipientName: t.recipient_name, appUsed: t.app_used,
+              utrNumber: t.utr_number, status: t.status,
+              month: t.month, note: t.note, createdAt: t.created_at,
+            });
+          }
+        }
+      }
+    } catch (dbErr) {
+      console.log("Supabase transactions fetch (non-fatal):", dbErr);
+    }
+
     transactions.sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
     );
     return c.json({ transactions });
   } catch (error) {
@@ -1405,6 +1823,20 @@ app.post("/make-server-ca64c5bf/groups/:groupId/alerts", verifyAuth, async (c) =
     };
 
     await kv.set(`group:${groupId}:alert:${alertId}`, alert);
+
+    try {
+// ── Write to Supabase `alerts` table ──
+    await supabase.from("alerts").insert({
+      id: alertId,
+      group_id: groupId,
+      user_id: userId,
+      message: alert.message,
+      alert_type: alert.alertType,
+      is_read: false,
+      sent_by_name: alert.sentByName,
+    }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
+
     return c.json({ alert });
   } catch (error) {
     console.log("Send alert error:", error);
@@ -1616,6 +2048,25 @@ app.post("/make-server-ca64c5bf/payments/initiate", verifyAuth, async (c) => {
       await kv.set(`group:${body.groupId}:payment:${paymentId}`, paymentId);
     }
 
+    try {
+// ── Write to Supabase `payments` table ──
+    await supabase.from("payments").upsert({
+      id: paymentId,
+      short_ref: shortRef,
+      user_id: userId,
+      group_id: body.groupId || null,
+      group_name: body.groupName || "",
+      amount: body.amount,
+      recipient_upi_id: body.recipientUpiId || null,
+      recipient_name: body.recipientName || "",
+      month: body.month || null,
+      note: body.note || null,
+      status: "pending",
+      initiated_at: payment.initiatedAt,
+      expires_at: payment.expiresAt,
+    }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
+
     return c.json({ payment });
   } catch (error) {
     console.log("Initiate payment error:", error);
@@ -1767,7 +2218,60 @@ app.post("/make-server-ca64c5bf/payments/:paymentId/confirm", verifyAuth, async 
         member.contributionsPaid = (member.contributionsPaid || 0) + 1;
         await kv.set(`group:${payment.groupId}:member:${userId}`, member);
       }
+
+      try {
+// ── Write to Supabase `contributions` table on payment confirm ──
+      await supabase.from("contributions").upsert({
+        id: contributionId,
+        group_id: contribution.groupId,
+        user_id: userId,
+        member_name: contribution.memberName,
+        amount: contribution.amount,
+        month: contribution.month,
+        paid_date: contribution.paidDate,
+        status: "paid",
+        payment_method: contribution.paymentMethod,
+        utr_number: contribution.utrNumber || null,
+        transaction_id: txnId,
+        note: contribution.note || null,
+      }, { onConflict: "group_id,user_id,month" }).select();
+      } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
+
+      // Update group_members contributions_paid in Supabase
+      if (member) {
+        await supabase.from("group_members")
+          .update({ contributions_paid: member.contributionsPaid })
+          .eq("group_id", contribution.groupId)
+          .eq("user_id", userId);
+      }
     }
+
+    // ── Write transaction and payment updates to Supabase ──
+    await supabase.from("transactions").upsert({
+      id: txnId,
+      user_id: userId,
+      payment_id: paymentId,
+      short_ref: payment.shortRef,
+      group_id: payment.groupId || null,
+      group_name: payment.groupName || "",
+      amount: payment.amount,
+      recipient_upi_id: payment.recipientUpiId || null,
+      recipient_name: payment.recipientName || "",
+      app_used: appUsed || "upi_qr",
+      utr_number: trimmedUtr || null,
+      status,
+      month: payment.month || null,
+      note: payment.note || null,
+    }).select();
+
+    await supabase.from("payments")
+      .update({
+        status,
+        utr_number: trimmedUtr || null,
+        app_used: appUsed || "upi_qr",
+        confirmed_at: payment.confirmedAt,
+      })
+      .eq("id", paymentId);
 
     return c.json({ payment, transaction, contribution });
   } catch (error) {
@@ -2179,6 +2683,29 @@ app.post("/make-server-ca64c5bf/groups/:groupId/join-requests/:targetUserId/acce
     await kv.set(`user:${targetUserId}:group:${groupId}`, groupId);
     const updated = { ...request, status: "accepted", updatedAt: now };
     await kv.set(`group:${groupId}:joinRequest:${targetUserId}`, updated);
+
+    try {
+// ── Write to Supabase `group_members` table ──
+    await supabase.from("group_members").upsert({
+      group_id: groupId,
+      user_id: targetUserId,
+      name: member.name,
+      email: member.email,
+      phone: member.phone,
+      role: "member",
+      contributions_paid: 0,
+      has_won_bid: false,
+      joined_date: now,
+      added_by: adminId,
+    }, { onConflict: "group_id,user_id" }).select();
+    } catch(dbWErr) { console.log('Supabase write (non-fatal):', dbWErr); }
+
+    // ── Update join_requests status in Supabase ──
+    await supabase.from("join_requests")
+      .update({ status: "accepted", reviewed_by: adminId, updated_at: now })
+      .eq("group_id", groupId)
+      .eq("user_id", targetUserId);
+
     console.log(`Admin ${adminId} accepted ${targetUserId} into group ${groupId}`);
     return c.json({ member, request: updated });
   } catch (e) {
@@ -2198,6 +2725,13 @@ app.post("/make-server-ca64c5bf/groups/:groupId/join-requests/:targetUserId/reje
     if (!request) return c.json({ error: "Request not found" }, 404);
     const updated = { ...request, status: "rejected", updatedAt: new Date().toISOString() };
     await kv.set(`group:${groupId}:joinRequest:${targetUserId}`, updated);
+
+    // ── Update join_requests status in Supabase ──
+    await supabase.from("join_requests")
+      .update({ status: "rejected", reviewed_by: adminId, updated_at: new Date().toISOString() })
+      .eq("group_id", groupId)
+      .eq("user_id", targetUserId);
+
     return c.json({ request: updated });
   } catch (e) {
     return c.json({ error: `${e}` }, 500);
@@ -2222,8 +2756,40 @@ app.get("/make-server-ca64c5bf/user/join-request-status/:groupId", verifyAuth, a
 app.get("/make-server-ca64c5bf/kyc/my", verifyAuth, async (c) => {
   try {
     const userId = c.get("userId");
-    const record = await kv.get(`kyc:${userId}`);
-    return c.json({ kyc: record || null });
+
+    // Primary: KV store
+    const kvRecord = await kv.get(`kyc:${userId}`);
+    if (kvRecord) return c.json({ kyc: kvRecord });
+
+    // Secondary: Supabase
+    try {
+      const { data } = await supabase
+        .from("kyc_records")
+        .select("*")
+        .eq("user_id", userId)
+        .single();
+      if (data) {
+        return c.json({
+          kyc: {
+            userId: data.user_id,
+            userEmail: data.user_email,
+            userName: data.user_name,
+            userRole: data.user_role,
+            personalDetails: data.personal_details || {},
+            documents: data.documents || {},
+            status: data.status,
+            reviewNote: data.review_note,
+            submittedAt: data.submitted_at,
+            reviewedAt: data.reviewed_at,
+            updatedAt: data.updated_at,
+          },
+        });
+      }
+    } catch (dbErr) {
+      console.log("Supabase KYC fetch (non-fatal):", dbErr);
+    }
+
+    return c.json({ kyc: null });
   } catch (e) {
     return c.json({ error: `${e}` }, 500);
   }
@@ -2251,6 +2817,33 @@ app.post("/make-server-ca64c5bf/kyc/save", verifyAuth, async (c) => {
     await kv.set(`kyc:${userId}`, updated);
     // index key so admin can list all
     await kv.set(`kyc_index:${userId}`, userId);
+
+    // ── Write to Supabase `kyc_records` table ──
+    const pd = updated.personalDetails || {};
+    await supabase.from("kyc_records").upsert({
+      user_id: userId,
+      user_name: updated.userName || "",
+      user_email: updated.userEmail || "",
+      user_role: updated.userRole || "member",
+      full_name: pd.fullName || pd.full_name || updated.userName || "",
+      date_of_birth: pd.dob || pd.date_of_birth || null,
+      gender: pd.gender || null,
+      father_name: pd.fatherName || pd.father_name || null,
+      address_line1: pd.address || pd.addressLine1 || pd.address_line1 || null,
+      city: pd.city || null,
+      state: pd.state || null,
+      pincode: pd.pincode || null,
+      aadhaar_number: pd.aadhaarNumber || pd.aadhaar_number || null,
+      pan_number: pd.panNumber || pd.pan_number || null,
+      bank_account_no: pd.bankAccountNo || pd.bank_account_no || null,
+      bank_ifsc: pd.bankIfsc || pd.bank_ifsc || null,
+      bank_name: pd.bankName || pd.bank_name || null,
+      personal_details: pd,
+      documents: updated.documents || {},
+      status: updated.status || "draft",
+      updated_at: updated.updatedAt,
+    }, { onConflict: "user_id" }).select();
+
     return c.json({ kyc: updated });
   } catch (e) {
     return c.json({ error: `${e}` }, 500);
@@ -2267,6 +2860,12 @@ app.post("/make-server-ca64c5bf/kyc/submit", verifyAuth, async (c) => {
     const now = new Date().toISOString();
     const updated = { ...existing, status: "submitted", submittedAt: now, updatedAt: now };
     await kv.set(`kyc:${userId}`, updated);
+
+    // ── Update Supabase `kyc_records` status to submitted ──
+    await supabase.from("kyc_records")
+      .update({ status: "submitted", submitted_at: now, updated_at: now })
+      .eq("user_id", userId);
+
     return c.json({ kyc: updated });
   } catch (e) {
     return c.json({ error: `${e}` }, 500);
@@ -2316,6 +2915,27 @@ app.patch("/make-server-ca64c5bf/kyc/:targetUserId/status", verifyAuth, async (c
     const now = new Date().toISOString();
     const updated = { ...existing, status, reviewNote: reviewNote || "", reviewedAt: now, updatedAt: now };
     await kv.set(`kyc:${targetUserId}`, updated);
+
+    // ── Update Supabase `kyc_records` with review result ──
+    await supabase.from("kyc_records")
+      .update({
+        status,
+        review_note: reviewNote || null,
+        reviewed_at: now,
+        reviewed_by: userId,
+        updated_at: now,
+      })
+      .eq("user_id", targetUserId);
+
+    // Record in audit log (alerts table)
+    await supabase.from("alerts").insert({
+      group_id: existing.groupId || null,
+      user_id: targetUserId,
+      message: `KYC ${status} by admin. ${reviewNote ? "Note: " + reviewNote : ""}`,
+      alert_type: status === "approved" ? "success" : "warning",
+      sent_by_name: "Admin",
+    }).select();
+
     return c.json({ kyc: updated });
   } catch (e) {
     return c.json({ error: `${e}` }, 500);
@@ -2400,6 +3020,460 @@ Rules:
   } catch (e) {
     console.log("Chat exception:", e);
     return c.json({ error: `Chat failed: ${e}` }, 500);
+  }
+});
+
+// ══════════════════════════════════════════════════════════════
+// AI MODULE ROUTES — Proxy to local Python ML backend
+// All ML inference runs on the local FastAPI server (port 8000).
+// No external AI API calls are made from these routes.
+// ══════════════════════════════════════════════════════════════
+
+const AI_BACKEND = Deno.env.get("AI_BACKEND_URL") ?? "http://127.0.0.1:8000";
+const AI_TIMEOUT_MS = 30_000;
+
+/** Verify JWT and return userId, or throw 401 response. */
+async function requireAuth(c: any): Promise<string> {
+  const authHeader = c.req.header("authorization") || c.req.header("Authorization") || "";
+  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (!token) throw c.json({ error: "Unauthorised" }, 401);
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user) throw c.json({ error: "Unauthorised" }, 401);
+  return data.user.id;
+}
+
+/** Call the local Python ML backend with a timeout. */
+async function callAI(path: string, body: any): Promise<any> {
+  const ctrl = new AbortController();
+  const tid  = setTimeout(() => ctrl.abort(), AI_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${AI_BACKEND}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    clearTimeout(tid);
+    if (!res.ok) {
+      const err = await res.text();
+      throw new Error(`AI backend error ${res.status}: ${err}`);
+    }
+    return await res.json();
+  } catch (e: any) {
+    clearTimeout(tid);
+    if (e.name === "AbortError") throw new Error("AI backend request timed out");
+    throw e;
+  }
+}
+
+// ── GET /ai/health ──────────────────────────────────────────────────────────
+app.get("/make-server-ca64c5bf/ai/health", async (c) => {
+  try {
+    const ctrl = new AbortController();
+    setTimeout(() => ctrl.abort(), 5000);
+    const res  = await fetch(`${AI_BACKEND}/api/health`, { signal: ctrl.signal });
+    const data = await res.json();
+    return c.json(data);
+  } catch {
+    return c.json({ status: "unavailable", note: "AI backend is not reachable" }, 503);
+  }
+});
+
+// ── POST /ai/kyc/quality ────────────────────────────────────────────────────
+// Body: { imageBase64: string, docType: string, userId?: string }
+app.post("/make-server-ca64c5bf/ai/kyc/quality", async (c) => {
+  try {
+    const userId = await requireAuth(c);
+    const { imageBase64, docType, targetUserId } = await c.req.json();
+    if (!imageBase64) return c.json({ error: "imageBase64 required" }, 400);
+
+    const result = await callAI("/api/kyc/quality-b64", { image_base64: imageBase64 });
+
+    // Persist result — upsert so re-uploads overwrite prior analysis
+    const uid = targetUserId || userId;
+    await supabase.from("ai_kyc_results").upsert({
+      user_id:       uid,
+      doc_type:      docType || "unknown",
+      quality_label: result.label,
+      quality_conf:  result.confidence,
+      quality_issue: result.issue,
+      ai_overall:    result.label === "clear" ? "pass" : "review",
+      analysed_at:   new Date().toISOString(),
+    }, { onConflict: "user_id,doc_type" }).select();
+
+    return c.json({ ...result, stored: true });
+  } catch (e: any) {
+    console.log("[AI KYC Quality]", e.message);
+    return c.json({ error: e.message || "Analysis failed" }, 500);
+  }
+});
+
+// ── POST /ai/kyc/tampering ──────────────────────────────────────────────────
+app.post("/make-server-ca64c5bf/ai/kyc/tampering", async (c) => {
+  try {
+    const userId = await requireAuth(c);
+    const { imageBase64, docType, targetUserId } = await c.req.json();
+    if (!imageBase64) return c.json({ error: "imageBase64 required" }, 400);
+
+    const result = await callAI("/api/kyc/tampering-b64", { image_base64: imageBase64 });
+
+    const uid = targetUserId || userId;
+    await supabase.from("ai_kyc_results").upsert({
+      user_id:         uid,
+      doc_type:        docType || "unknown",
+      tampering_label: result.label,
+      tampering_score: result.anomaly_score,
+      ai_overall:      result.label === "suspicious" ? "flag" : "pass",
+      analysed_at:     new Date().toISOString(),
+    }, { onConflict: "user_id,doc_type" }).select();
+
+    return c.json({ ...result, stored: true });
+  } catch (e: any) {
+    console.log("[AI KYC Tampering]", e.message);
+    return c.json({ error: e.message || "Analysis failed" }, 500);
+  }
+});
+
+// ── POST /ai/kyc/duplicate ──────────────────────────────────────────────────
+app.post("/make-server-ca64c5bf/ai/kyc/duplicate", async (c) => {
+  try {
+    const userId = await requireAuth(c);
+    const { imageBase64, docType, targetUserId } = await c.req.json();
+    if (!imageBase64) return c.json({ error: "imageBase64 required" }, 400);
+
+    // Fetch existing gallery vectors from KV store (populated on accept)
+    const galleryKey = `ai:kyc:gallery:${docType || "doc"}`;
+    const gallery: any[] = (await kv.get(galleryKey)) ?? [];
+
+    const result = await callAI("/api/kyc/duplicate-check", {
+      image_base64: imageBase64,
+      gallery,
+    });
+
+    const uid = targetUserId || userId;
+    const topMatch = result.top_matches?.[0];
+    await supabase.from("ai_kyc_results").upsert({
+      user_id:            uid,
+      doc_type:           docType || "unknown",
+      is_duplicate:       result.is_duplicate,
+      duplicate_review:   result.needs_review,
+      duplicate_score:    topMatch?.cosine_similarity ?? 0,
+      ai_overall:         result.is_duplicate ? "flag" : result.needs_review ? "review" : "pass",
+      analysed_at:        new Date().toISOString(),
+    }, { onConflict: "user_id,doc_type" }).select();
+
+    return c.json({ ...result, stored: true });
+  } catch (e: any) {
+    console.log("[AI KYC Duplicate]", e.message);
+    return c.json({ error: e.message || "Analysis failed" }, 500);
+  }
+});
+
+// ── POST /ai/kyc/ocr ────────────────────────────────────────────────────────
+app.post("/make-server-ca64c5bf/ai/kyc/ocr", async (c) => {
+  try {
+    const userId = await requireAuth(c);
+    const { imageBase64, docType, targetUserId } = await c.req.json();
+    if (!imageBase64) return c.json({ error: "imageBase64 required" }, 400);
+
+    const uid = targetUserId || userId;
+    // Fetch the KYC profile for comparison — only non-sensitive fields
+    const kycData = await kv.get(`kyc:${uid}`) ?? {};
+    const profile = {
+      full_name:     kycData.fullName    ?? "",
+      city:          kycData.city        ?? "",
+      pincode:       kycData.pincode     ?? "",
+      aadhaar_number: kycData.aadhaarNumber ?? "",
+      pan_number:    kycData.panNumber   ?? "",
+    };
+
+    const result = await callAI("/api/kyc/ocr-consistency", {
+      image_base64: imageBase64,
+      profile,
+    });
+
+    await supabase.from("ai_kyc_results").upsert({
+      user_id:       uid,
+      doc_type:      docType || "unknown",
+      ocr_available: result.ocr_available,
+      ocr_consistent: result.overall_consistent,
+      ocr_confidence: result.confidence,
+      ocr_mismatches: result.mismatches ?? [],
+      ai_overall:    result.overall_consistent === false ? "review" : "pass",
+      analysed_at:   new Date().toISOString(),
+    }, { onConflict: "user_id,doc_type" }).select();
+
+    return c.json({ ...result, stored: true });
+  } catch (e: any) {
+    console.log("[AI KYC OCR]", e.message);
+    return c.json({ error: e.message || "Analysis failed" }, 500);
+  }
+});
+
+// ── POST /ai/kyc/full-analysis ──────────────────────────────────────────────
+// Run all four KYC checks in one call and return aggregated results.
+app.post("/make-server-ca64c5bf/ai/kyc/full-analysis", async (c) => {
+  try {
+    const userId = await requireAuth(c);
+    const { imageBase64, docType, targetUserId } = await c.req.json();
+    if (!imageBase64) return c.json({ error: "imageBase64 required" }, 400);
+
+    const uid = targetUserId || userId;
+
+    // Run quality and tampering in parallel; duplicate and OCR independently
+    const [quality, tampering] = await Promise.all([
+      callAI("/api/kyc/quality-b64",    { image_base64: imageBase64 }).catch(e => ({ error: e.message })),
+      callAI("/api/kyc/tampering-b64",  { image_base64: imageBase64 }).catch(e => ({ error: e.message })),
+    ]);
+
+    // Duplicate check needs gallery
+    const galleryKey = `ai:kyc:gallery:${docType || "doc"}`;
+    const gallery: any[] = (await kv.get(galleryKey)) ?? [];
+    const duplicate = await callAI("/api/kyc/duplicate-check", {
+      image_base64: imageBase64,
+      gallery,
+    }).catch(e => ({ error: e.message }));
+
+    // OCR — fetch profile
+    const kycData = await kv.get(`kyc:${uid}`) ?? {};
+    const profile = {
+      full_name:      kycData.fullName       ?? "",
+      city:           kycData.city           ?? "",
+      pincode:        kycData.pincode        ?? "",
+      aadhaar_number: kycData.aadhaarNumber  ?? "",
+      pan_number:     kycData.panNumber      ?? "",
+    };
+    const ocr = await callAI("/api/kyc/ocr-consistency", {
+      image_base64: imageBase64,
+      profile,
+    }).catch(e => ({ error: e.message }));
+
+    // Determine overall verdict
+    const flagged = (tampering as any).label === "suspicious"
+      || (duplicate as any).is_duplicate;
+    const review  = (quality as any).label !== "clear"
+      || (duplicate as any).needs_review
+      || (ocr as any).overall_consistent === false;
+    const overall = flagged ? "flag" : review ? "review" : "pass";
+
+    // Persist aggregated result
+    const topMatch = (duplicate as any).top_matches?.[0];
+    await supabase.from("ai_kyc_results").upsert({
+      user_id:         uid,
+      doc_type:        docType || "unknown",
+      quality_label:   (quality  as any).label,
+      quality_conf:    (quality  as any).confidence,
+      quality_issue:   (quality  as any).issue,
+      tampering_label: (tampering as any).label,
+      tampering_score: (tampering as any).anomaly_score,
+      is_duplicate:    (duplicate as any).is_duplicate ?? false,
+      duplicate_review: (duplicate as any).needs_review ?? false,
+      duplicate_score: topMatch?.cosine_similarity ?? 0,
+      ocr_available:   (ocr as any).ocr_available ?? false,
+      ocr_consistent:  (ocr as any).overall_consistent,
+      ocr_confidence:  (ocr as any).confidence,
+      ocr_mismatches:  (ocr as any).mismatches ?? [],
+      ai_overall:      overall,
+      analysed_at:     new Date().toISOString(),
+    }, { onConflict: "user_id,doc_type" }).select();
+
+    return c.json({ quality, tampering, duplicate, ocr, overall, stored: true });
+  } catch (e: any) {
+    console.log("[AI KYC Full]", e.message);
+    return c.json({ error: e.message || "Full analysis failed" }, 500);
+  }
+});
+
+// ── GET /ai/kyc/results/:userId ─────────────────────────────────────────────
+// Admin: fetch AI analysis results for any user. Member: own results only.
+app.get("/make-server-ca64c5bf/ai/kyc/results/:targetId", async (c) => {
+  try {
+    const callerId = await requireAuth(c);
+    const targetId = c.req.param("targetId");
+    const callerRole = (await kv.get(`user:${callerId}:role`)) || "member";
+    if (callerRole !== "admin" && callerId !== targetId) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+    const { data, error } = await supabase
+      .from("ai_kyc_results")
+      .select("*")
+      .eq("user_id", targetId)
+      .order("analysed_at", { ascending: false });
+    if (error) throw error;
+    return c.json({ results: data || [] });
+  } catch (e: any) {
+    return c.json({ error: e.message || "Failed to fetch results" }, 500);
+  }
+});
+
+// ── POST /ai/fraud/analyse ──────────────────────────────────────────────────
+app.post("/make-server-ca64c5bf/ai/fraud/analyse", async (c) => {
+  try {
+    const callerId = await requireAuth(c);
+    const callerRole = (await kv.get(`user:${callerId}:role`)) || "member";
+    if (callerRole !== "admin") return c.json({ error: "Admin only" }, 403);
+
+    const body = await c.req.json();
+    const { userId, groupId, bidId, ...fraudInput } = body;
+    if (!userId || !groupId) return c.json({ error: "userId and groupId required" }, 400);
+
+    const result = await callAI("/api/fraud/analyse", fraudInput);
+
+    // Store alert only for non-normal results
+    if (result.label !== "normal") {
+      await supabase.from("ai_fraud_alerts").insert({
+        user_id:          userId,
+        group_id:         groupId,
+        bid_id:           bidId || null,
+        fraud_label:      result.label,
+        fraud_confidence: result.confidence,
+        anomaly_score:    result.anomaly_score,
+        probabilities:    result.probabilities,
+        feature_values:   result.feature_values,
+        created_at:       new Date().toISOString(),
+      });
+    }
+
+    return c.json({ ...result, stored: result.label !== "normal" });
+  } catch (e: any) {
+    console.log("[AI Fraud]", e.message);
+    return c.json({ error: e.message || "Analysis failed" }, 500);
+  }
+});
+
+// ── GET /ai/fraud/alerts ────────────────────────────────────────────────────
+app.get("/make-server-ca64c5bf/ai/fraud/alerts", async (c) => {
+  try {
+    const callerId = await requireAuth(c);
+    const callerRole = (await kv.get(`user:${callerId}:role`)) || "member";
+    if (callerRole !== "admin") return c.json({ error: "Admin only" }, 403);
+
+    const groupId = c.req.query("groupId");
+    let query = supabase
+      .from("ai_fraud_alerts")
+      .select("*, users!ai_fraud_alerts_user_id_fkey(name, email)")
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (groupId) query = query.eq("group_id", groupId);
+
+    const { data, error } = await query;
+    if (error) throw error;
+    return c.json({ alerts: data || [] });
+  } catch (e: any) {
+    return c.json({ error: e.message || "Failed" }, 500);
+  }
+});
+
+// ── PATCH /ai/fraud/alerts/:alertId/acknowledge ─────────────────────────────
+app.patch("/make-server-ca64c5bf/ai/fraud/alerts/:alertId/acknowledge", async (c) => {
+  try {
+    const callerId  = await requireAuth(c);
+    const callerRole = (await kv.get(`user:${callerId}:role`)) || "member";
+    if (callerRole !== "admin") return c.json({ error: "Admin only" }, 403);
+
+    const alertId   = c.req.param("alertId");
+    const { note }  = await c.req.json().catch(() => ({ note: "" }));
+
+    const { error } = await supabase
+      .from("ai_fraud_alerts")
+      .update({ acknowledged: true, acknowledged_by: callerId,
+                acknowledged_at: new Date().toISOString(), admin_note: note || null })
+      .eq("id", alertId);
+    if (error) throw error;
+    return c.json({ success: true });
+  } catch (e: any) {
+    return c.json({ error: e.message || "Failed" }, 500);
+  }
+});
+
+// ── POST /ai/financial/assess ───────────────────────────────────────────────
+app.post("/make-server-ca64c5bf/ai/financial/assess", async (c) => {
+  try {
+    const callerId = await requireAuth(c);
+    const body     = await c.req.json();
+    const { groupId, saveResult, ...financialInput } = body;
+
+    const result = await callAI("/api/financial/assess", financialInput);
+
+    if (saveResult) {
+      await supabase.from("ai_financial_flags").insert({
+        user_id:              callerId,
+        group_id:             groupId || null,
+        safety_label:         result.label,
+        safety_confidence:    result.confidence,
+        probabilities:        result.probabilities,
+        top_factors:          result.factors,
+        derived_values:       result.derived_values,
+        monthly_income:       financialInput.monthly_income,
+        monthly_expenses:     financialInput.monthly_expenses,
+        existing_commitments: financialInput.existing_commitments,
+        contribution_amount:  financialInput.contribution_amount,
+        bid_discount:         financialInput.bid_discount,
+        remaining_months:     financialInput.remaining_months,
+        created_at:           new Date().toISOString(),
+      });
+    }
+
+    return c.json({ ...result, stored: !!saveResult });
+  } catch (e: any) {
+    console.log("[AI Financial]", e.message);
+    return c.json({ error: e.message || "Assessment failed" }, 500);
+  }
+});
+
+// ── GET /ai/dashboard ───────────────────────────────────────────────────────
+// Admin-only summary of all AI alerts across the platform.
+app.get("/make-server-ca64c5bf/ai/dashboard", async (c) => {
+  try {
+    const callerId   = await requireAuth(c);
+    const callerRole = (await kv.get(`user:${callerId}:role`)) || "member";
+    if (callerRole !== "admin") return c.json({ error: "Admin only" }, 403);
+
+    const [kycRes, fraudRes, finRes] = await Promise.all([
+      supabase.from("ai_kyc_results")
+        .select("ai_overall, quality_label, tampering_label, is_duplicate")
+        .order("analysed_at", { ascending: false }).limit(500),
+      supabase.from("ai_fraud_alerts")
+        .select("fraud_label, acknowledged, created_at")
+        .order("created_at", { ascending: false }).limit(500),
+      supabase.from("ai_financial_flags")
+        .select("safety_label, acknowledged, created_at")
+        .order("created_at", { ascending: false }).limit(500),
+    ]);
+
+    const kyc   = kycRes.data  || [];
+    const fraud = fraudRes.data || [];
+    const fin   = finRes.data   || [];
+
+    return c.json({
+      kyc: {
+        total:          kyc.length,
+        pass:           kyc.filter(r => r.ai_overall === "pass").length,
+        review:         kyc.filter(r => r.ai_overall === "review").length,
+        flag:           kyc.filter(r => r.ai_overall === "flag").length,
+        blurry:         kyc.filter(r => r.quality_label === "blurry").length,
+        dark:           kyc.filter(r => r.quality_label === "dark").length,
+        cropped:        kyc.filter(r => r.quality_label === "cropped").length,
+        tampered:       kyc.filter(r => r.tampering_label === "suspicious").length,
+        duplicates:     kyc.filter(r => r.is_duplicate).length,
+      },
+      fraud: {
+        total:            fraud.length,
+        normal:           fraud.filter(r => r.fraud_label === "normal").length,
+        suspicious:       fraud.filter(r => r.fraud_label === "suspicious").length,
+        high_priority:    fraud.filter(r => r.fraud_label === "high_priority_review").length,
+        unacknowledged:   fraud.filter(r => !r.acknowledged).length,
+      },
+      financial: {
+        total:            fin.length,
+        affordable:       fin.filter(r => r.safety_label === "affordable").length,
+        needs_review:     fin.filter(r => r.safety_label === "needs_financial_review").length,
+        pressure:         fin.filter(r => r.safety_label === "potential_financial_pressure").length,
+        unacknowledged:   fin.filter(r => !r.acknowledged).length,
+      },
+    });
+  } catch (e: any) {
+    return c.json({ error: e.message || "Dashboard failed" }, 500);
   }
 });
 

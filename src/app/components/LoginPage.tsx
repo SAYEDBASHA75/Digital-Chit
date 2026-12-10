@@ -170,6 +170,10 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
       }
 
       onLoginSuccess(data.user, data.session.access_token, role, data.lastLogin);
+      // Request fullscreen after successful login
+      if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
     } catch {
       setError("Network error. Please check your connection.");
       setLoading(false);
@@ -278,8 +282,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
 
   // ── UI ─────────────────────────────────────────────────────────────────────
   return (
-    <div className="bg-gradient-to-br from-primary/5 via-background to-primary/10 flex items-center justify-center p-4 overflow-y-auto"
-      style={{ minHeight: "100dvh", paddingTop: "max(1rem, env(safe-area-inset-top))", paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}>
+    <div className="bg-gradient-to-br from-primary/5 via-background to-primary/10 flex items-center justify-center p-4 overflow-y-auto overflow-x-hidden w-full" style={{ minHeight: "100dvh", width: "100vw", paddingTop: "max(1rem, env(safe-area-inset-top))", paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}>
       <div className="w-full max-w-md">
         {/* Brand */}
         <div className="text-center mb-8">

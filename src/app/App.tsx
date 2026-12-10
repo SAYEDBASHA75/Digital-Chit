@@ -15,6 +15,7 @@ import { PaymentDialog, type PaymentTarget } from "./components/PaymentDialog";
 import { InstallPrompt } from "./components/InstallPrompt";
 import { AdminMembersPage } from "./components/pages/AdminMembersPage";
 import { JoinGroupPage } from "./components/pages/JoinGroupPage";
+import { AIDashboardPage } from "./components/pages/AIDashboardPage";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { Plus, IndianRupee, Users, TrendingUp, Shield, Loader2, UserPlus, LogOut, Lock, Eye, EyeOff, CheckCircle2, AlertCircle, RefreshCw } from "lucide-react";
@@ -328,6 +329,8 @@ function AppInner() {
         return <PaymentsPage accessToken={accessToken} />;
       case "admin-members":
         return <AdminMembersPage accessToken={accessToken} />;
+      case "ai-dashboard":
+        return <AIDashboardPage accessToken={accessToken} />;
       case "join-group":
         return (
           <JoinGroupPage
@@ -383,6 +386,7 @@ function AppInner() {
                   "create-group": t("nav.createGroup"),
                   "payments": t("nav.payments"),
                   "admin-members": t("nav.adminMembers"),
+                  "ai-dashboard": t("nav.aiDashboard"),
                   "join-group": t("nav.joinGroup"),
                   "profile": t("nav.profile"),
                 }[activePage] ?? activePage

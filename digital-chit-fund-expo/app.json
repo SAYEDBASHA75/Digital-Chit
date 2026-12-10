@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "digital-chit-fund-expo",
+    "slug": "digital-chit-fund-expo",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "package": "com.anonymous.digitalchitfundexpo"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "94e041bf-234e-4fdb-b6f0-134f49098840"
+      }
+    },
+    "plugins": [
+      "expo-splash-screen"
+    ]
+  }
+}

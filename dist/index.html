@@ -2,13 +2,27 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function() {
+        var isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+        var meta = document.createElement('meta');
+        meta.name = 'viewport';
+        if (isMobile) {
+          var screenWidth = window.screen.width;
+          var scale = screenWidth / 1291;
+          meta.content = 'width=1291, initial-scale=' + scale.toFixed(2) + ', minimum-scale=0.1, maximum-scale=2.0, user-scalable=yes, viewport-fit=cover';
+        } else {
+          meta.content = 'width=device-width, initial-scale=1.0';
+        }
+        document.head.appendChild(meta);
+      })();
+    </script>
     <title>ChitFund App</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <script type="module" crossorigin src="/assets/index-C1pQm8HO.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-Cm0A1SHv.css">
+    <script type="module" crossorigin src="/assets/index-D4x1JRLo.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CQ6wxFDU.css">
   <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script></head>
   <body>
-    <div id="root"></div>
+    <div id="root"></div>
   </body>
 </html>

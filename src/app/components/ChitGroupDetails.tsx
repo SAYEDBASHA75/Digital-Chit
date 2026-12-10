@@ -25,6 +25,8 @@ import { AdminPaymentCollection } from "./AdminPaymentCollection";
 import { useLanguage } from "../contexts/LanguageContext";
 import type { UserRole } from "./LoginPage";
 import { Bell } from "lucide-react";
+import { FinancialSafetyPanel } from "./FinancialSafetyPanel";
+import { FraudAlertBanner } from "./FraudAlertBanner";
 
 const BASE = `https://${projectId}.supabase.co/functions/v1/make-server-ca64c5bf`;
 
@@ -1117,8 +1119,13 @@ export function ChitGroupDetails({
               {pendingBids.map((bid, idx) => {
                 const isMe = bid.userId === userId;
                 const showAmount = canAdminGroup || isMe;
+                // Compute group average bid for fraud check
+                const groupAvgBid = pendingBids.length > 0
+                  ? pendingBids.reduce((s, b) => s + b.bidAmount, 0) / pendingBids.length
+                  : group.monthlyContribution * 0.92;
                 return (
-                  <div key={bid.id} className={`flex items-center justify-between p-3 border rounded-lg ${isMe ? "border-primary/40 bg-primary/5" : ""}`}>
+                  <div key={bid.id} className={`p-3 border rounded-lg ${isMe ? "border-primary/40 bg-primary/5" : ""}`}>
+                    <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
                       <div className={`size-8 rounded-full flex items-center justify-center text-xs font-bold ${isMe ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
                         #{idx + 1}
@@ -1136,6 +1143,25 @@ export function ChitGroupDetails({
                         <Clock className="size-3" /> Pending
                       </span>
                     </div>
+                    </div>
+                    {/* Admin-only AI fraud check per bid */}
+                    {canAdminGroup && (
+                      <div className="mt-2">
+                        <FraudAlertBanner
+                          accessToken={accessToken}
+                          userId={bid.userId}
+                          groupId={group.id}
+                          bidId={bid.id}
+                          monthlyContribution={group.monthlyContribution}
+                          bidAmount={bid.bidAmount}
+                          groupAvgBid={groupAvgBid}
+                          bidTimingHour={new Date(bid.bidDate).getHours()}
+                          sameHourBidsInGroup={pendingBids.filter(b =>
+                            Math.abs(new Date(b.bidDate).getTime() - new Date(bid.bidDate).getTime()) < 3600000
+                          ).length - 1}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1405,6 +1431,15 @@ export function ChitGroupDetails({
                   <TrendingUp className="size-4 text-blue-500 mt-0.5 shrink-0" />
                   <p className="text-xs text-blue-700">The member with the <strong>lowest bid</strong> wins the pool. Others get (pool − winning bid) ÷ members as dividend.</p>
                 </div>
+
+                {/* AI Financial Safety Check */}
+                <FinancialSafetyPanel
+                  accessToken={accessToken}
+                  contributionAmount={group.monthlyContribution}
+                  bidDiscount={bidAmount ? Math.max(0, group.totalAmount - parseFloat(bidAmount || "0")) : 0}
+                  remainingMonths={Math.max(1, group.duration - group.currentMonth + 1)}
+                  groupId={group.id}
+                />
               </div>
               <DialogFooter>
                 <Button variant="outline" onClick={() => setShowBidDialog(false)} disabled={submitting}>Cancel</Button>
